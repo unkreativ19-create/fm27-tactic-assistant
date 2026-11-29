@@ -3,48 +3,75 @@ name: Build Windows EXE
 on:
   workflow_dispatch:
   push:
-    branches: [main]
-
-defaults:
-  run:
-    working-directory: fm27-tactic-assistant
+    branches: [main, master]
 
 jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Repo auschecken
+        uses: actions/checkout@v4
+
+      - name: Projektordner finden
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP_DIR=""
+          for candidate in . */ */*/ */*/*/ */*/*/*/; do
+            dir="${candidate%/}"
+            if [ -f "$dir/app_server.py" ] && [ -f "$dir/package.json" ]; then
+              APP_DIR="$dir"
+              break
+            fi
+          done
+          if [ -z "$APP_DIR" ]; then
+            echo "::error::Kein Ordner mit app_server.py und package.json gefunden. Bitte die Projektdateien ins Repo hochladen."
+            exit 1
+          fi
+          echo "Projektordner: $APP_DIR"
+          echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
 
       - name: Node einrichten
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Python einrichten
         uses: actions/setup-python@v5
         with:
           python-version: '3.12'
 
-      - name: Oberfläche bauen
+      - name: Oberflaeche bauen
+        shell: bash
         run: |
-          npm install
+          set -euo pipefail
+          cd "$APP_DIR"
+          npm ci || npm install
           npm run build
+          test -f dist/index.html
 
-      - name: Abhängigkeiten installieren
+      - name: Python-Pakete installieren
+        shell: bash
         run: |
+          set -euo pipefail
           python -m pip install --upgrade pip
           python -m pip install fmsave pyinstaller
 
       - name: EXE bauen
-        run: >
-          python -m PyInstaller --noconfirm --onefile --name FM27TacticAssistant
-          --distpath release --workpath build/pyi --specpath build
-          --add-data "dist;dist" --add-data "bridge;bridge"
-          app_server.py
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$APP_DIR"
+          python -m PyInstaller --noconfirm --onefile --name FM27TacticAssistant \
+            --distpath release --workpath build/pyi --specpath build \
+            --hidden-import fmsave \
+            --add-data "dist;dist" --add-data "bridge;bridge" \
+            app_server.py
+          ls -lh release/FM27TacticAssistant.exe
 
-      - name: Artifact hochladen
+      - name: EXE hochladen
         uses: actions/upload-artifact@v4
         with:
           name: FM27TacticAssistant-windows
-          path: fm27-tactic-assistant/release/FM27TacticAssistant.exe
+          path: ${{ env.APP_DIR }}/release/FM27TacticAssistant.exe
           if-no-files-found: error
