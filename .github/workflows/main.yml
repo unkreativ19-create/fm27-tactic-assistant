@@ -1,0 +1,50 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+defaults:
+  run:
+    working-directory: fm27-tactic-assistant
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Node einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Python einrichten
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Oberfläche bauen
+        run: |
+          npm install
+          npm run build
+
+      - name: Abhängigkeiten installieren
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install fmsave pyinstaller
+
+      - name: EXE bauen
+        run: >
+          python -m PyInstaller --noconfirm --onefile --name FM27TacticAssistant
+          --distpath release --workpath build/pyi --specpath build
+          --add-data "dist;dist" --add-data "bridge;bridge"
+          app_server.py
+
+      - name: Artifact hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: FM27TacticAssistant-windows
+          path: fm27-tactic-assistant/release/FM27TacticAssistant.exe
+          if-no-files-found: error
