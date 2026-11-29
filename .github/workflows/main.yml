@@ -8,12 +8,14 @@ on:
 jobs:
   build:
     runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Repo auschecken
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Projektordner finden
-        shell: bash
         run: |
           set -euo pipefail
           APP_DIR=""
@@ -24,54 +26,94 @@ jobs:
               break
             fi
           done
+          echo "Dateien im Repo (3 Ebenen):"
+          find . -maxdepth 3 -not -path './.git/*' | sort | head -60
           if [ -z "$APP_DIR" ]; then
-            echo "::error::Kein Ordner mit app_server.py und package.json gefunden. Bitte die Projektdateien ins Repo hochladen."
+            echo "::error title=Projekt nicht gefunden::Im Repo liegt kein Ordner mit app_server.py und package.json. Bitte den Inhalt des ZIPs hochladen (package.json, index.html, tsconfig.json, vite.config.ts, app_server.py, src/, bridge/)."
             exit 1
           fi
           echo "Projektordner: $APP_DIR"
           echo "APP_DIR=$APP_DIR" >> "$GITHUB_ENV"
 
       - name: Node einrichten
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
           node-version: '22'
+          package-manager-cache: false
 
       - name: Python einrichten
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
       - name: Oberflaeche bauen
-        shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           cd "$APP_DIR"
-          npm ci || npm install
-          npm run build
-          test -f dist/index.html
+          echo "Node $(node --version), npm $(npm --version)"
+          if [ -f package-lock.json ]; then
+            npm ci || npm install
+          else
+            npm install
+          fi
+          if ! npm run build; then
+            echo "::error title=Oberflaeche baut nicht::npm run build ist fehlgeschlagen. Die eigentliche Ursache steht direkt darueber im Log (haeufig: Datei aus src/ fehlt oder TypeScript-Fehler)."
+            exit 1
+          fi
+          if [ ! -f dist/index.html ]; then
+            echo "::error title=dist fehlt::Nach dem Build gibt es kein dist/index.html."
+            exit 1
+          fi
 
       - name: Python-Pakete installieren
-        shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           python -m pip install --upgrade pip
-          python -m pip install fmsave pyinstaller
+          python -m pip install pyinstaller || {
+            echo "::error title=PyInstaller fehlt::python -m pip install pyinstaller ist fehlgeschlagen."
+            exit 1
+          }
+          python -m pip install fmsave || echo "::warning title=fmsave nicht installiert::Die EXE wird trotzdem gebaut, kann aber keine Spielstaende lesen."
 
       - name: EXE bauen
-        shell: bash
         run: |
-          set -euo pipefail
+          set -uo pipefail
           cd "$APP_DIR"
-          python -m PyInstaller --noconfirm --onefile --name FM27TacticAssistant \
-            --distpath release --workpath build/pyi --specpath build \
-            --hidden-import fmsave \
-            --add-data "dist;dist" --add-data "bridge;bridge" \
-            app_server.py
+          [ -f dist/index.html ] || { echo "::error title=dist fehlt::Ohne dist/ kann keine EXE gebaut werden."; exit 1; }
+          HIDDEN=""
+          python -c "import fmsave" 2>/dev/null && HIDDEN="--hidden-import fmsave"
+          if ! python -m PyInstaller --noconfirm --onefile --name FM27TacticAssistant \
+              --distpath release --workpath build/pyi --specpath build \
+              $HIDDEN \
+              --add-data "dist;dist" --add-data "bridge;bridge" \
+              app_server.py; then
+            echo "::error title=EXE-Build fehlgeschlagen::PyInstaller ist abgebrochen. Die Ursache steht im PyInstaller-Log darueber."
+            exit 1
+          fi
           ls -lh release/FM27TacticAssistant.exe
 
       - name: EXE hochladen
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: FM27TacticAssistant-windows
           path: ${{ env.APP_DIR }}/release/FM27TacticAssistant.exe
           if-no-files-found: error
+
+      - name: Diagnose bei Fehler
+        if: failure()
+        run: |
+          set +e
+          echo "::group::Umgebung"
+          pwd
+          echo "APP_DIR=${APP_DIR:-nicht gesetzt}"
+          node --version 2>/dev/null; npm --version 2>/dev/null; python --version 2>/dev/null
+          echo "::endgroup::"
+          echo "::group::Dateibaum"
+          find . -maxdepth 3 -not -path './.git/*' -not -path './node_modules/*' | sort | head -120
+          echo "::endgroup::"
+          if [ -n "${APP_DIR:-}" ] && [ -d "${APP_DIR:-/nonexistent}" ]; then
+            echo "::group::Projektordner"
+            ls -la "$APP_DIR"
+            echo "::endgroup::"
+          fi
+          echo "::notice title=Diagnose::Die Fehlerzeile mit eigenem Titel oben nennt den Schritt. Der Dateibaum zeigt, ob src/, bridge/ und package.json im Repo liegen."
